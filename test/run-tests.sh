@@ -161,6 +161,7 @@ case_fresh_install() {
     local envc
     envc=$(cat "$TAM_ETC_DIR/tamserve.env")
     assert_contains "$envc" "HF_TOKEN=hf_mock_token_123" "HF-Token aus Datei übernommen"
+    assert_contains "$envc" "HF_HOME=" "HF_HOME im Service-Env festgenagelt (Cache-Pfad deterministisch)"
     assert_no_file /root/.hf_token "HF-Token-Kopie in der VM gelöscht"
     local hflog
     hflog=$(cat "$HARNESS_STATE/hf-calls.log" 2>/dev/null || echo "")
@@ -359,6 +360,26 @@ case_error_chain() {
     assert_contains "$OUT" "--debug" "on_error: bash -x-Hinweis mit exaktem Befehl"
 }
 
+case_invalid_args() {
+    run_installer --id
+    assert_eq "$RC" 1 "fehlender Wert bei --id → Abbruch"
+    assert_contains "$OUT" "braucht einen Wert" "Wert-Pflicht-Diagnose"
+    run_installer --port abc
+    assert_eq "$RC" 1 "nicht-numerischer Port → Abbruch"
+    assert_contains "$OUT" "--port muss" "Port-Validierung"
+    run_installer --id 42
+    assert_eq "$RC" 1 "VM-ID < 100 → Abbruch"
+    assert_contains "$OUT" ">= 100" "ID-Range-Diagnose"
+    assert_no_file "$HARNESS_STATE/vms/200" "keine VM angelegt (Validierung vor Erzeugung)"
+}
+
+case_id_occupied_die() {
+    run_installer --id 200
+    assert_eq "$RC" 1 "belegte explizite VM-ID → Abbruch vor Erzeugung"
+    assert_contains "$OUT" "bereits belegt" "ID-Diagnose"
+    assert_no_file "$HARNESS_STATE/qm-create-200.args" "qm create für belegte ID nie aufgerufen"
+}
+
 case_non_root() {
     # Läuft bewusst AUSSERHALB des unshare-NS (dort wäre man root):
     OUT=$(bash "$INSTALLER" < /dev/null 2>&1)
@@ -376,6 +397,7 @@ declare -A PRESETS=(
     [status_stopped]=status-stopped [uninstall_yes]=uninstall
     [uninstall_confirm]=uninstall [dup_hostname]=dup [port_option]=fresh
     [help]=fresh [zero_fallback]=status-running [error_chain]=fresh
+    [invalid_args]=fresh [id_occupied_die]=occupied200
 )
 
 run_case() {
@@ -462,6 +484,8 @@ CASES=(
     help
     zero_fallback
     error_chain
+    invalid_args
+    id_occupied_die
     non_root
 )
 

@@ -230,6 +230,26 @@ wait_for_vm_agent() {
     done
 }
 
+wait_for_vm_down() {
+    # Nach einem Gast-Reboot erst den Shutdown abwarten (Guest-Agent weg),
+    # sonst kann wait_for_ssh noch die ALTE Boot-Instanz erwischen und die
+    # Treiber-Phase läuft gegen das sich gerade abschaltende System.
+    local id="$1" tries=0
+    info "Warte, bis die VM heruntergefahren ist (Reboot) ..."
+    while [[ $tries -lt 25 ]]; do
+        if [[ -z "$(get_vm_ip "$id")" ]]; then
+            ok "VM ist heruntergefahren"
+            return 0
+        fi
+        tries=$((tries + 1))
+        sleep 2
+    done
+    # Kein Down beobachtet (Agent blieb erreichbar) – nicht blockieren, der
+    # nachfolgende Agent-Poll + SSH-Wait fangen den Neustart trotzdem ab.
+    warn "Kein Shutdown beobachtet – mache mit der Warte-Schleife weiter."
+    return 0
+}
+
 verify_vm_dns() {
     # apt/pip/Downloads in der VM brauchen Namensauflösung – flaky DNS abfangen
     # (3 ERFOLGE in Folge; ein einzelner Erfolg winkt flaky DNS durch, Grube 11a).
@@ -301,6 +321,19 @@ normalize_pci_addr() {
     fi
 }
 
+query_driver_inuse() {
+    # $1 = kurze PCI-Adresse (01:00.0). Setzt GPU_DRIVER_INUSE.
+    # WICHTIG: gezielt per -s fragen – die erste "Kernel driver"-Zeile von
+    # komplettem `lspci -k` ist auf Hosts mit iGPU die Intel-Karte (i915),
+    # nicht die NVIDIA (Live-Bug-Klasse, im Harness abgebildet).
+    local short="$1" out=""
+    out=$(lspci -k -s "$short" 2>/dev/null || true)
+    if [[ -z "$out" ]]; then
+        out=$(lspci -k 2>/dev/null | grep -A3 "^${short}" || true)
+    fi
+    GPU_DRIVER_INUSE=$(printf '%s\n' "$out" | grep -E 'Kernel driver in use:' | head -1 | awk '{print $NF}' || true)
+}
+
 detect_nvidia_gpu() {
     # Setzt GPU_ADDR/GPU_AUDIO_ADDR/GPU_VENDOR_ID/GPU_NAME/GPU_DRIVER_INUSE.
     # Rückgabe 0 = NVIDIA-GPU gefunden, 1 = keine. Keine Ausgaben hier –
@@ -336,7 +369,7 @@ detect_nvidia_gpu() {
     fi
     # Welcher Treiber nutzt die Karte aktuell auf dem Host? (vfio-pci = fertig
     # vorbereitet, nvidia = Host nutzt sie selbst → --prepare-host nötig)
-    GPU_DRIVER_INUSE=$(lspci -k 2>/dev/null | grep -E 'Kernel driver in use:' | head -1 | awk '{print $NF}' || true)
+    query_driver_inuse "$short"
     return 0
 }
 
@@ -384,8 +417,10 @@ resolve_gpu_mode() {
   Siehe README (Einsatzfälle/Hardware)."
     fi
     if [[ "$GPU_MODE_OPT" != "auto" ]]; then
-        # Explizite Adresse gewinnt (kann von der Auto-Erkennung abweichen)
+        # Explizite Adresse gewinnt (kann von der Auto-Erkennung abweichen) –
+        # Treiber-Status dann für DIESE Karte neu abfragen (Mehrfach-GPU-Fall).
         GPU_ADDR=$(normalize_pci_addr "$GPU_MODE_OPT")
+        query_driver_inuse "${GPU_ADDR#0000:}"
     fi
     GPU_MODE="cuda"
     info "NVIDIA-GPU erkannt: ${GPU_NAME:-unbekannt} @ $GPU_ADDR (Vendor ${GPU_VENDOR_ID:-?})${GPU_AUDIO_ADDR:+, Audio-Funktion $GPU_AUDIO_ADDR}"
@@ -523,6 +558,18 @@ parse_args() {
     if [[ "$0" == -* ]]; then
         args=("$0" "$@")
     fi
+    # Wert-Pflicht: "--id" ohne Wert darf nicht still zum Auto-Wert werden.
+    local j=0
+    while [[ $j -lt ${#args[@]} ]]; do
+        case "${args[$j]}" in
+            --id|--hostname|--storage|--disk|--cores|--memory|--bridge|--ip|--gateway|--port|--debian|--gpu|--model|--tamserve-version|--hf-token-file)
+                if [[ $((j + 1)) -ge ${#args[@]} || "${args[$((j + 1))]}" == --* ]]; then
+                    die "Option ${args[$j]} braucht einen Wert (${args[$j]} <Wert>)"
+                fi
+                ;;
+        esac
+        j=$((j + 1))
+    done
     local i=0
     while [[ $i -lt ${#args[@]} ]]; do
         case "${args[$i]}" in
@@ -569,6 +616,28 @@ parse_args() {
         if ! [[ "$GPU_MODE_OPT" =~ ^[0-9a-fA-F]{2}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$ || "$GPU_MODE_OPT" =~ ^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$ ]]; then
             die "--gpu erwartet auto|none|<PCI-Adresse wie 0000:01:00.0> (bekommen: $GPU_MODE_OPT)"
         fi
+    fi
+    # Numerik/Range/Hostname: früh sterben statt sich in qm/systemd zu verirren
+    if [[ -n "$VM_ID" && ! "$VM_ID" =~ ^[0-9]+$ ]]; then
+        die "--id muss eine Zahl sein (bekommen: $VM_ID)"
+    fi
+    if [[ -n "$VM_ID" && "$VM_ID" -lt 100 ]]; then
+        die "--id muss >= 100 sein (Proxmox vergibt IDs ab 100)"
+    fi
+    if ! [[ "$VM_DISK" =~ ^[0-9]+$ ]] || [[ "$VM_DISK" -lt 10 ]]; then
+        die "--disk muss eine Zahl >= 10 (GB) sein (bekommen: $VM_DISK)"
+    fi
+    if ! [[ "$VM_CORES" =~ ^[0-9]+$ ]] || [[ "$VM_CORES" -lt 1 ]]; then
+        die "--cores muss eine Zahl >= 1 sein (bekommen: $VM_CORES)"
+    fi
+    if ! [[ "$VM_MEMORY" =~ ^[0-9]+$ ]] || [[ "$VM_MEMORY" -lt 1024 ]]; then
+        die "--memory muss eine Zahl >= 1024 (MB) sein (bekommen: $VM_MEMORY)"
+    fi
+    if ! [[ "$PORT" =~ ^[0-9]+$ ]] || [[ "$PORT" -lt 1 || "$PORT" -gt 65535 ]]; then
+        die "--port muss 1..65535 sein (bekommen: $PORT)"
+    fi
+    if ! [[ "$VM_HOSTNAME" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+        die "--hostname nur Kleinbuchstaben/Ziffern/Bindestrich, max. 63 Zeichen (bekommen: $VM_HOSTNAME)"
     fi
 }
 
@@ -836,7 +905,7 @@ phase_app() {
 
     echo ">>> tamserve installieren: pip install \"$TAMSERVE_SPEC\" (PyTorch-CUDA, dauert Minuten)"
     "$APP_DIR/venv/bin/pip" install --no-cache-dir "$TAMSERVE_SPEC"
-    "$APP_DIR/venv/bin/python" -c "import tamserve; print('tamserve', tamserve.__version__)" || true
+    "$APP_DIR/venv/bin/python" -c "from importlib.metadata import version; print('tamserve', version('tamserve'))" || true
 
     # ── HF-Token verbauchen (Host kopiert ihn nach /root/.hf_token, 0600) ──
     if [[ -f /root/.hf_token ]]; then
@@ -858,6 +927,11 @@ phase_app() {
     hf_token_val=$(grep -E '^HF_TOKEN=.+' "$ETC_DIR/tamserve.env" 2>/dev/null | tail -1 | cut -d= -f2- || true)
     export HF_HOME="$DATA_DIR/.cache/huggingface"
     mkdir -p "$HF_HOME"
+    # Cache-Pfad auch im Service-Env festnageln, damit der Dienst exakt den
+    # vorgeladenen Cache findet (unabhängig vom Dienst-HOME).
+    if ! grep -q '^HF_HOME=' "$ETC_DIR/tamserve.env" 2>/dev/null; then
+        printf 'HF_HOME=%s\n' "$HF_HOME" >> "$ETC_DIR/tamserve.env"
+    fi
     chown -R tamserve:tamserve "$DATA_DIR" 2>/dev/null || true
 
     if [[ -n "$hf_token_val" ]]; then
@@ -871,7 +945,9 @@ phase_app() {
             exit 12
         fi
         if ! runuser -u tamserve --preserve-environment -- "$APP_DIR/venv/bin/hf" download facebook/sam3 >/dev/null; then
-            echo "FEHLER: SAM-3-Gewichte konnten nicht geladen werden (Netz/Token oben prüfen)."
+            echo "FEHLER: SAM-3-Gewichte konnten nicht geladen werden."
+            echo "  Häufigste Ursache: Lizenz für facebook/sam3 noch nicht akzeptiert"
+            echo "  (https://huggingface.co/facebook/sam3) oder Token ohne Read-Recht."
             exit 12
         fi
         echo "    SAM-3-Gewichte bereit."
@@ -1183,6 +1259,7 @@ run_driver_phase_with_reboot() {
     fi
     warn "NVIDIA-Treiber braucht einen VM-Reboot (Phase meldet: bereit für Neustart) ..."
     vm_ssh "$ip" "systemctl reboot" 2>/dev/null || true
+    wait_for_vm_down "$VM_ID"
     wait_for_vm_agent "$VM_ID"
     ip=$(get_vm_ip "$VM_ID")
     wait_for_ssh "$ip"
@@ -1213,6 +1290,12 @@ do_install() {
 
     # GPU zuerst prüfen (bricht VOR der VM-Erzeugung ab, wenn der Host nicht bereit ist)
     resolve_gpu_mode
+    if [[ "$VM_MEMORY" -lt 8192 ]]; then
+        warn "Wenig RAM (${VM_MEMORY} MB): Torch-Compile + SAM 3 können in Swap laufen – 12288 MB+ empfohlen."
+    fi
+    if [[ "$VM_DISK" -lt 35 ]]; then
+        warn "Kleine Disk (${VM_DISK} GB): PyTorch-CUDA + SAM-3-Gewichte brauchen ~20 GB plus Reserve."
+    fi
 
     # Bereits vorhanden? (Name-Spalte bei `qm list` ist Feld 2)
     local all_ids existing
@@ -1233,6 +1316,18 @@ do_install() {
             die "VM $all_ids mit Hostname '$VM_HOSTNAME' existiert bereits.
   Update (dieselbe VM, Daten bleiben):  ${ONE_LINER} --update --id $existing
   Neu aufsetzen (löscht VM, wählt nächste freie ID):  ${ONE_LINER} --force"
+        fi
+    fi
+
+    # Explizite --id vorab prüfen (IDs sind systemweit eindeutig – qm create
+    # würde sonst erst mitten in der Anlage mit kryptischem Fehler sterben)
+    if [[ -n "$VM_ID" ]]; then
+        local id_taken=false
+        if qm list 2>/dev/null | awk '{print $1}' | grep -qx "$VM_ID"; then id_taken=true; fi
+        if ! $id_taken && command -v pct >/dev/null 2>&1 && pct list 2>/dev/null | awk '{print $1}' | grep -qx "$VM_ID"; then id_taken=true; fi
+        if $id_taken; then
+            die "VM-ID $VM_ID ist bereits belegt (qm list / pct list).
+  Entweder ohne --id installieren (nächste freie ID ab 200) oder eine freie ID wählen:  ${ONE_LINER} --id 210"
         fi
     fi
 

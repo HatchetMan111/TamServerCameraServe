@@ -96,6 +96,17 @@ case "$cmd" in
             echo "mock-qm: guest agent nicht erreichbar (VM gestoppt)" >&2
             exit 255
         fi
+        # Reboot-Simulation: nach "systemctl reboot" ist der Agent für 2
+        # Abfragen weg (Shutdown), danach gilt die VM als neu gebootet.
+        if [[ -f "$STATE/rebooted" && ! -f "$STATE/booted-again" ]]; then
+            dc=$(cat "$STATE/guest-down-count" 2>/dev/null || echo 0)
+            dc=$((dc + 1)); echo "$dc" > "$STATE/guest-down-count"
+            if [[ $dc -le 2 ]]; then
+                echo "mock-qm: guest agent down (Reboot-Simulation)" >&2
+                exit 255
+            fi
+            touch "$STATE/booted-again"
+        fi
         log_call "guest exec $id $*"
         if [[ "$*" == "hostname -I" ]]; then
             printf '{"exitcode":0,"out-data":"%s\\n"}\n' "$(vm_field "$f" 3)"

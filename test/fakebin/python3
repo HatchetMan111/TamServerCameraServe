@@ -27,7 +27,7 @@ handle_code() {
             echo "CUDA OK: NVIDIA GeForce RTX 4060"
             exit 0
             ;;
-        *__version__*)
+        *version*)
             echo "tamserve 0.5.0-mock"
             exit 0
             ;;

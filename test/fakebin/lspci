@@ -2,29 +2,67 @@
 # Mock: lspci – GPU-Simulation für Host-Erkennung UND In-VM-Sicht.
 # HARNESS_MOCK_GPU: nvidia (Default) | none
 # HARNESS_DRIVER:   vfio-pci (Default) | nvidia   (nur mit -k sichtbar)
+# Ausgabe in PCI-Reihenfolge (Intel iGPU ZUERST, wie auf echtem Host) und
+# -s <addr> wird honoriert – damit faellt ein "erste Kernel-Zeile"-Bug auf.
 set -uo pipefail
 
 want_k=false
+sel=""
+prev=""
 for a in "$@"; do
     [[ "$a" == "-k" ]] && want_k=true
+    if [[ "$prev" == "-s" ]]; then sel="$a"; fi
+    prev="$a"
 done
 
-if [[ "${HARNESS_MOCK_GPU:-nvidia}" == "none" ]]; then
+print_intel() {
     echo "0000:00:02.0 VGA compatible controller [0300]: Intel Corporation UHD Graphics 620 [8086:9bc4] (rev 07)"
     if $want_k; then
         echo "	Subsystem: Intel Corporation Device 2210"
         echo "	Kernel driver in use: i915"
+        echo "	Kernel modules: i915"
     fi
+}
+
+print_nvidia() {
+    echo "0000:01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GA106 [GeForce RTX 3060] [10de:2504] (rev a1)"
+    if $want_k; then
+        echo "	Subsystem: Micro-Star International Co., Ltd. Device 3803"
+        echo "	Kernel driver in use: ${HARNESS_DRIVER:-vfio-pci}"
+        echo "	Kernel modules: nvidia"
+    fi
+}
+
+print_nvidia_audio() {
+    echo "0000:01:00.1 Audio device [0403]: NVIDIA Corporation GA106 High Definition Audio Controller [10de:22bd] (rev a1)"
+    if $want_k; then
+        echo "	Subsystem: Micro-Star International Co., Ltd. Device 3803"
+        echo "	Kernel driver in use: snd_hda_intel"
+        echo "	Kernel modules: snd_hda_intel"
+    fi
+}
+
+# -s <addr>: nur das passende Gerät (kurze "01:00.0" oder volle "0000:01:00.0" Form)
+sel_short="${sel#0000:}"
+case "$sel_short" in
+    "") ;;
+    00:02.0) print_intel ;;
+    01:00.0)
+        if [[ "${HARNESS_MOCK_GPU:-nvidia}" != "none" ]]; then print_nvidia; fi
+        ;;
+    01:00.1)
+        if [[ "${HARNESS_MOCK_GPU:-nvidia}" != "none" ]]; then print_nvidia_audio; fi
+        ;;
+    *) ;;
+esac
+if [[ -n "$sel" ]]; then
     exit 0
 fi
 
-echo "0000:01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GA106 [GeForce RTX 3060] [10de:2504] (rev a1)"
-echo "0000:01:00.1 Audio device [0403]: NVIDIA Corporation GA106 High Definition Audio Controller [10de:22bd] (rev a1)"
-echo "0000:00:02.0 VGA compatible controller [0300]: Intel Corporation UHD Graphics 620 [8086:9bc4] (rev 07)"
-if $want_k; then
-    drv="${HARNESS_DRIVER:-vfio-pci}"
-    echo "	Subsystem: Micro-Star International Co., Ltd. Device 3803"
-    echo "	Kernel driver in use: $drv"
-    echo "	Kernel modules: nvidia"
+# Komplettliste in PCI-Reihenfolge: Intel zuerst (echtes lspci-Verhalten)
+print_intel
+if [[ "${HARNESS_MOCK_GPU:-nvidia}" != "none" ]]; then
+    print_nvidia
+    print_nvidia_audio
 fi
 exit 0
