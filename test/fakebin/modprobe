@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Mock: modprobe – tut nichts (im Namespace ohnehin alles root).
+echo "mock-modprobe: $*"
+exit 0

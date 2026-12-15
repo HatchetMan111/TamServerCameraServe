@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Mock: ip – Bridge-Simulation (vmbr0 existiert immer).
+set -uo pipefail
+
+joined="$*"
+if [[ "$joined" == *"link show vmbr0"* ]]; then
+    echo "3: vmbr0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500"
+    exit 0
+fi
+if [[ "$joined" == *"link show"* ]]; then
+    echo "1: lo: <LOOPBACK,UP> mtu 65536"
+    echo "2: eth0: <BROADCAST,MULTICAST,UP> mtu 1500"
+    echo "3: vmbr0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500"
+    exit 0
+fi
+echo "mock-ip: unbekannt: $joined" >&2
+exit 64

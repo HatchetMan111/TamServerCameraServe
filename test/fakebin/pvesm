@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Mock: pvesm – Storage-Tabelle im PVE-9-Format (KiB-Ganzzahlen + %-Spalte,
+# Gruben 87/90/102/104). Der Installer-Parser muss das fehlerfrei lesen.
+set -uo pipefail
+
+case "${1:-}" in
+    status)
+        cat <<'EOF'
+Name        Type     Status     Total (KiB)   Used (KiB)   Available (KiB)    %
+local       dir      active       100000000    50000000        50000000   50.00%
+local-lvm   lvmthin  active       362935115   100000000       262935115   27.55%
+EOF
+        ;;
+    *)
+        echo "mock-pvesm: unbekannter Befehl: ${1:-}" >&2
+        exit 64
+        ;;
+esac
+exit 0

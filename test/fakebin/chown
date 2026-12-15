@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Mock: chown – die Mock-useradd erzeugt keinen echten Eintrag in /etc/passwd,
+# daher würde `chown <name>:…` mit "invalid user" scheitern. Im Namespace ist
+# ohnehin alles root → benannte Owner-Specs numerisch übersetzen.
+set -uo pipefail
+
+args=("$@")
+seen_owner=0
+for ((i = 0; i < ${#args[@]}; i++)); do
+    a="${args[$i]}"
+    case "$a" in
+        -*|"") ;;  # Flags (-R, -h …) und Leerwerte unverändert
+        *)
+            # Nur das ERSTE Nicht-Flag-Argument ist die Owner-Spec –
+            # alle weiteren sind Pfade und bleiben unangetastet!
+            if [[ $seen_owner -eq 0 ]]; then
+                case "$a" in
+                    *[0-9]:*|*[0-9]) ;;  # numerische IDs unverändert
+                    *[a-zA-Z_]*)
+                        # benannter Owner (user, user:group) → 0:0
+                        args[$i]="0:0"
+                        ;;
+                esac
+                seen_owner=1
+            fi
+            ;;
+    esac
+done
+exec /usr/bin/chown "${args[@]}"

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Mock: runuser – überspringt -u <user> und --preserve-environment, führt den Rest aus.
+set -uo pipefail
+
+rest=()
+skip_next=false
+for a in "$@"; do
+    if $skip_next; then
+        skip_next=false
+        continue
+    fi
+    case "$a" in
+        -u) skip_next=true ;;
+        --preserve-environment | --) ;;
+        *) rest+=("$a") ;;
+    esac
+done
+
+if [[ ${#rest[@]} -eq 0 ]]; then
+    echo "mock-runuser: kein Befehl" >&2
+    exit 64
+fi
+exec "${rest[@]}"

@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Mock: python3 – venv-Erzeugung + die -c-Muster, die der Inner-Lauf nutzt.
+# -m venv <dir>  → legt <dir>/bin/{python,pip,tamserve,hf} als Stubs an.
+# -c "...torch.cuda..."   → CUDA-Check (HARNESS_TORCH_FAIL=1 → Fehler)
+# -c "...model_info..."   → SAM3-Zugriff (HARNESS_HF_FAIL=1 → 403-Fehler)
+# -c "...__version__..."  → Druck "0.5.0-mock"
+set -uo pipefail
+
+STATE="${HARNESS_STATE:-/tmp}"
+
+handle_code() {
+    local code="$1"
+    case "$code" in
+        *model_info*)
+            if [[ "${HARNESS_HF_FAIL:-0}" == "1" ]]; then
+                echo "403 Client Error: Forbidden – gated repo facebook/sam3" >&2
+                exit 3
+            fi
+            echo "SAM3-Zugriff OK"
+            exit 0
+            ;;
+        *torch.cuda*|*torch*)
+            if [[ "${HARNESS_TORCH_FAIL:-0}" == "1" ]]; then
+                echo "AssertionError: CUDA nicht verfuegbar" >&2
+                exit 1
+            fi
+            echo "CUDA OK: NVIDIA GeForce RTX 4060"
+            exit 0
+            ;;
+        *__version__*)
+            echo "tamserve 0.5.0-mock"
+            exit 0
+            ;;
+        *)
+            exit 0
+            ;;
+    esac
+}
+
+write_stubs() {
+    local dir="$1"
+    mkdir -p "$dir/bin"
+    # bin/python: Kopie dieses Mocks (gleiche -c-Logik), plus -m pip-Durchgriff weiter unten.
+    local self_src=""
+    self_src=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")
+    cp "$self_src" "$dir/bin/python"
+    chmod +x "$dir/bin/python"
+    cat > "$dir/bin/pip" <<'PIPSTUB'
+#!/usr/bin/env bash
+set -uo pipefail
+STATE="${HARNESS_STATE:-/tmp}"
+mkdir -p "$STATE"
+echo "pip $*" >> "$STATE/pip-calls.log"
+bindir="$(cd "$(dirname "$0")" && pwd)"
+if [[ "$*" == *"install"* ]]; then
+    cat > "$bindir/tamserve" <<'EOF'
+#!/usr/bin/env bash
+echo "mock-tamserve: $*"
+case "${1:-}" in
+    serve) echo "mock-tamserve serve (stub, exit 0)"; exit 0 ;;
+    track) echo "mock-tamserve track (stub)"; exit 0 ;;
+    worker) echo "mock-tamserve worker (stub)"; exit 0 ;;
+    *) echo "mock-tamserve: $*"; exit 0 ;;
+esac
+EOF
+    chmod +x "$bindir/tamserve"
+    cat > "$bindir/hf" <<'EOF'
+#!/usr/bin/env bash
+set -uo pipefail
+STATE="${HARNESS_STATE:-/tmp}"
+echo "hf $*" >> "$STATE/hf-calls.log"
+echo "mock-hf: $*"
+exit 0
+EOF
+    chmod +x "$bindir/hf"
+fi
+exit 0
+PIPSTUB
+    chmod +x "$dir/bin/pip"
+    # tamserve/hf existieren vor pip install noch nicht – der Inner-Lauf ruft
+    # sie erst danach. Trotzdem Stubs anlegen, damit Pfad-Checks nicht scheitern.
+    cat > "$dir/bin/tamserve" <<'EOF'
+#!/usr/bin/env bash
+echo "mock-tamserve: $*"
+exit 0
+EOF
+    chmod +x "$dir/bin/tamserve"
+    cat > "$dir/bin/hf" <<'EOF'
+#!/usr/bin/env bash
+echo "mock-hf: $*"
+exit 0
+EOF
+    chmod +x "$dir/bin/hf"
+}
+
+# Hauptlogik
+if [[ "${1:-}" == "-m" && "${2:-}" == "venv" ]]; then
+    vdir="${3:?venv-Ziel fehlt}"
+    write_stubs "$vdir"
+    echo "mock-python3: venv $vdir erzeugt"
+    exit 0
+fi
+if [[ "${1:-}" == "-m" && "${2:-}" == "pip" ]]; then
+    # Vom bin/python-Stub delegiert: an den pip-Stub desselben venv übergeben.
+    bindir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    shift 2
+    exec "$bindir/pip" "$@"
+fi
+if [[ "${1:-}" == "-c" ]]; then
+    handle_code "${2:-}"
+fi
+if [[ "${1:-}" == "--version" || "${1:-}" == "-V" ]]; then
+    echo "Python 3.13.5 (mock)"
+    exit 0
+fi
+# Skriptdatei-Aufrufe (cuda-check/hf-check) über den Basenamen erkennen
+case "${1:-}" in
+    *cuda-check*) handle_code "import torch; torch.cuda.is_available()" ;;
+    *hf-check*)   handle_code "HfApi().model_info('facebook/sam3')" ;;
+esac
+echo "mock-python3: $*"
+exit 0

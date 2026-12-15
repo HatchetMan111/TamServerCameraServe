@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Mock: lspci – GPU-Simulation für Host-Erkennung UND In-VM-Sicht.
+# HARNESS_MOCK_GPU: nvidia (Default) | none
+# HARNESS_DRIVER:   vfio-pci (Default) | nvidia   (nur mit -k sichtbar)
+set -uo pipefail
+
+want_k=false
+for a in "$@"; do
+    [[ "$a" == "-k" ]] && want_k=true
+done
+
+if [[ "${HARNESS_MOCK_GPU:-nvidia}" == "none" ]]; then
+    echo "0000:00:02.0 VGA compatible controller [0300]: Intel Corporation UHD Graphics 620 [8086:9bc4] (rev 07)"
+    if $want_k; then
+        echo "	Subsystem: Intel Corporation Device 2210"
+        echo "	Kernel driver in use: i915"
+    fi
+    exit 0
+fi
+
+echo "0000:01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GA106 [GeForce RTX 3060] [10de:2504] (rev a1)"
+echo "0000:01:00.1 Audio device [0403]: NVIDIA Corporation GA106 High Definition Audio Controller [10de:22bd] (rev a1)"
+echo "0000:00:02.0 VGA compatible controller [0300]: Intel Corporation UHD Graphics 620 [8086:9bc4] (rev 07)"
+if $want_k; then
+    drv="${HARNESS_DRIVER:-vfio-pci}"
+    echo "	Subsystem: Micro-Star International Co., Ltd. Device 3803"
+    echo "	Kernel driver in use: $drv"
+    echo "	Kernel modules: nvidia"
+fi
+exit 0

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Mock: nvidia-smi – GPU-Simulation in der VM.
+# HARNESS_NEED_REBOOT=1: ohne $STATE/rebooted schlägt alles fehl (Treiber-Reboot-Fall).
+# HARNESS_MOCK_GPU=none: immer fehl (CPU-Modus-Kontrolle).
+set -uo pipefail
+
+STATE="${HARNESS_STATE:-/tmp}"
+
+if [[ "${HARNESS_MOCK_GPU:-nvidia}" == "none" ]]; then
+    echo "mock-nvidia-smi: No devices were found" >&2
+    exit 1
+fi
+if [[ "${HARNESS_NEED_REBOOT:-0}" == "1" && ! -f "$STATE/rebooted" ]]; then
+    echo "mock-nvidia-smi: driver not loaded (reboot pending)" >&2
+    exit 1
+fi
+
+for a in "$@"; do
+    if [[ "$a" == "--query-gpu=name" ]]; then
+        echo "NVIDIA GeForce RTX 4060"
+        exit 0
+    fi
+done
+
+cat <<'EOF'
+Wed Dec 15 17:00:00 2026
+| NVIDIA-SMI 570.86.16    Driver Version: 570.86.16    CUDA Version: 12.8 |
+| 0   GeForce RTX 4060          0MiB /  8188MiB |    0%   Default |
+EOF
+exit 0

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Mock: curl – tamserve-API-Checks (Installer-Host + Inner in der VM).
+# -o <datei>  → schreibt den HTTP-Code NICHT in die Datei (wie echtes curl mit -w auf stdout;
+#               die Installer lesen stdout) – wir drucken nur den Code.
+# -o /dev/null → Code auf stdout. Sonstiger Download-Aufruf → Exit 6 (unerwartet).
+set -uo pipefail
+
+STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
+mkdir -p "$STATE/curl-calls"
+
+out=""
+url=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    a="${args[$i]}"
+    case "$a" in
+        -o | --output)
+            out="${args[$((i + 1))]:-}"
+            i=$((i + 1))
+            ;;
+        -*) ;;
+        *) url="$a" ;;
+    esac
+done
+echo "$url" >> "$STATE/curl-calls/urls.log"
+
+case "$url" in
+    *"/api/cameras"*|*"/api/events"*)
+        # 200 nur wenn tamserve-Service aktiv ist (State-Marker vom systemctl-Mock)
+        if [[ -f "$STATE/systemd/tamserve.service.active" ]]; then
+            printf '200'
+        else
+            printf '000'
+        fi
+        ;;
+    http://127.0.0.1:*|http://10.0.0.*)
+        if [[ -f "$STATE/systemd/tamserve.service.active" ]]; then
+            printf '200'
+        else
+            printf '000'
+        fi
+        ;;
+    "")
+        # reine -w-Checks ohne URL-Erstargument (url wurde von einem Flag-Wert überschrieben) –
+        # wie oben: Service aktiv → 200
+        if [[ "$out" == "/dev/null" && -f "$STATE/systemd/tamserve.service.active" ]]; then
+            printf '200'
+        else
+            printf '000'
+        fi
+        ;;
+    *)
+        echo "mock-curl: unerwartete URL: $url" >&2
+        exit 6
+        ;;
+esac
+exit 0
